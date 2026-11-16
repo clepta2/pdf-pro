@@ -1,0 +1,13 @@
+{
+  "name": "pdf-pro",
+  "version": "1.0.0",
+  "description": "API e SDK Oficial de Geração Nativa de PDF 1.4, DANFE Simplificada NF-e/NFC-e (44 dígitos Módulo 11) e Recibos Bancários na Cloudflare Edge (<5ms).",
+  "type": "module",
+  "main": "pdf-pro.js",
+  "scripts": {
+    "test": "node test.js",
+    "security:check": "node scripts/security-guard.js"
+  },
+  "keywords": ["pdf", "danfe", "nfe", "nfce", "recibo", "ponte"],
+  "license": "MIT"
+}

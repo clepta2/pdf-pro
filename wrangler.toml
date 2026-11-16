@@ -1,0 +1,12 @@
+name = "pdf-pro-api"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+SERVICE_NAME = "PDF, DANFE & Recibos Pro API"
+ENVIRONMENT = "production"
+API_VERSION = "1.0.0"

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF &amp; DANFE Pro Studio • NF-e, NFC-e &amp; Comprovantes na Borda • Ponte API</title>
+  <link rel="stylesheet" href="ponte-suite.css">
+  <script>
+    (function() {
+      const savedTheme = localStorage.getItem('ponte.theme') || 'dark';
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    })();
+  </script>
+  <script defer src="ponte-icons.js"></script>
+</head>
+<body>
+  <header class="ponte-header">
+    <div class="ponte-header-inner">
+      <div class="ponte-brand-block">
+        <a class="ponte-brand" href="https://ponte-marketplace.maputo2.workers.dev/#catalogo">
+          <svg class="ponte-brand-logo" viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="10" fill="#a3e635"/><path d="M12 28V12L28 20L12 28Z" fill="#0c1715"/></svg>
+          <div class="ponte-brand-copy"><strong>ponte</strong><small>API MARKET · OZPRO</small></div>
+        </a>
+        <div class="ponte-breadcrumb">
+          <a href="https://ponte-marketplace.maputo2.workers.dev/#catalogo">Workspace</a>
+          <span>/</span>
+          <strong>PDF &amp; DANFE Pro Studio</strong>
+        </div>
+      </div>
+      <div class="ponte-topbar-actions">
+        <span class="ponte-status-edge"><span class="ponte-status-dot"></span> PDF 1.4 Anycast &lt;5ms</span>
+        <a href="https://ponte-marketplace.maputo2.workers.dev/#catalogo" class="ponte-btn-marketplace">Marketplace</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="ponte-container">
+    <div class="ponte-hero">
+      <div class="ponte-badges-bar">
+        <span class="ponte-badge mint">● Gerador PDF 1.4 Binário Puro</span>
+        <span class="ponte-badge blue">📄 DANFE Simplificada NF-e &amp; NFC-e</span>
+        <span class="ponte-badge amber">⚡ Zero Chromium / Sub-5ms</span>
+      </div>
+      <h1>PDF, DANFE &amp; Recibos Pro Studio</h1>
+      <p>Gere documentos PDF nativos, etiquetas fiscais DANFE Simplificada com código de barras Code-128C e valide chaves de acesso de 44 dígitos da SEFAZ instantaneamente na borda.</p>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1.1fr;gap:20px;align-items:start;">
+      <div class="ponte-card">
+        <div class="ponte-card-title"><h3>Emissor de DANFE Simplificada</h3></div>
+        <div class="ponte-form-group">
+          <label>Chave de Acesso NF-e (44 dígitos)</label>
+          <input type="text" id="chaveInput" class="ponte-input" value="35261100000000000191550010000123451000123455" style="font-family:var(--font-mono);font-size:12px;" oninput="renderizar()" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0;">
+          <div class="ponte-form-group">
+            <label>Emitente</label>
+            <input type="text" id="emitInput" class="ponte-input" value="OZPRO TECNOLOGIA S/A" oninput="renderizar()" />
+          </div>
+          <div class="ponte-form-group">
+            <label>Valor Total</label>
+            <input type="text" id="valInput" class="ponte-input" value="R$ 1.480,00" oninput="renderizar()" />
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:14px;">
+          <button class="ponte-btn ponte-btn-primary" onclick="baixarPdf()">📥 Baixar Arquivo .PDF</button>
+          <button class="ponte-btn ponte-btn-secondary" onclick="renderizar()">🔄 Atualizar DANFE</button>
+        </div>
+      </div>
+
+      <div class="ponte-card">
+        <div class="ponte-card-title"><h3>Pré-Visualização Vetorial DANFE</h3></div>
+        <div id="danfePreview" style="background:#0f172a;padding:12px;border-radius:10px;"></div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module">
+    import { PdfPro } from './pdf-pro.js';
+
+    window.renderizar = function() {
+      const chave = document.getElementById('chaveInput').value.trim();
+      const emit = document.getElementById('emitInput').value.trim();
+      const val = document.getElementById('valInput').value.trim();
+      document.getElementById('danfePreview').innerHTML = PdfPro.renderDanfeSvg({
+        chaveAcesso: chave,
+        emitente: emit,
+        valorTotal: val
+      });
+    };
+
+    window.baixarPdf = function() {
+      const chave = document.getElementById('chaveInput').value.trim();
+      const emit = document.getElementById('emitInput').value.trim();
+      const val = document.getElementById('valInput').value.trim();
+      const pdfStr = PdfPro.gerarPdfBinario({
+        titulo: 'DANFE SIMPLIFICADA - NF-e',
+        linhas: [
+          'Emitente: ' + emit,
+          'Chave NFe: ' + chave,
+          'Valor Total: ' + val
+        ]
+      });
+      const blob = new Blob([pdfStr], { type: 'application/pdf' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'danfe-ponte.pdf';
+      a.click();
+    };
+
+    window.renderizar();
+  </script>
+</body>
+</html>
