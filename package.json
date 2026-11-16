@@ -8,6 +8,13 @@
     "test": "node test.js",
     "security:check": "node scripts/security-guard.js"
   },
-  "keywords": ["pdf", "danfe", "nfe", "nfce", "recibo", "ponte"],
+  "keywords": [
+    "pdf",
+    "danfe",
+    "nfe",
+    "nfce",
+    "recibo",
+    "ponte"
+  ],
   "license": "MIT"
 }
