@@ -10,5 +10,5 @@ const u=new URL(req.url),p=u.pathname.replace(/\/$/,'')||'/';let body={};if(req.
 const q={...Object.fromEntries(u.searchParams),...body};
 if(p==='/'||p==='/health')return json({ok:true,servico:'PDF Pro API',semChave:true,rotas:['GET /api/pdf/gerar.pdf?titulo=&linha=','POST /api/pdf/gerar','GET /api/pdf/nfe/validar?chave=']});
 if(p==='/api/pdf/nfe/validar')return json({ok:true,...validarChave(q.chave)});
-if(p==='/api/pdf/gerar'||p==='/api/pdf/gerar.pdf'){const titulo=String(q.titulo||'Documento OZPro').slice(0,120);let linhas=Array.isArray(q.linhas)?q.linhas.map(String):[q.linha||q.texto||'Documento gerado pelo OZPro'];return new Response(pdf(titulo,linhas),{headers:{...H,'Content-Type':'application/pdf','Content-Disposition':'inline; filename="documento-ozpro.pdf"','Cache-Control':'private, no-store'}})}
+if(p==='/api/pdf/gerar'||p==='/api/pdf/gerar.pdf'){const titulo=String(q.titulo||'Documento').slice(0,120);let linhas=Array.isArray(q.linhas)?q.linhas.map(String):[q.linha||q.texto||'Documento gerado'];return new Response(pdf(titulo,linhas),{headers:{...H,'Content-Type':'application/pdf','Content-Disposition':'inline; filename="documento.pdf"','Cache-Control':'private, no-store'}})}
 return json({ok:false,erro:'rota_nao_encontrada'},404)}}

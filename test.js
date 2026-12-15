@@ -22,7 +22,19 @@ assert(svg.includes('<svg') && svg.includes('DANFE SIMPLIFICADA'), 'Renderiza DA
 const resPdf = await worker.fetch(new Request('https://api.test/api/pdf/gerar.pdf'));
 assert(resPdf.status === 200 && resPdf.headers.get('Content-Type') === 'application/pdf', 'Worker entrega arquivo application/pdf nativo');
 
+// Worker seguro publicado nao entrega DANFE falsa: rota removida = 404,
+// escrita fora de GET/POST de geracao = 405, health sem chave = 200.
 const resSvg = await worker.fetch(new Request('https://api.test/api/pdf/danfe.svg'));
-assert(resSvg.status === 200 && resSvg.headers.get('Content-Type').includes('image/svg+xml'), 'Worker entrega DANFE em SVG');
+assert(resSvg.status === 404, 'Worker nao entrega DANFE falsa (rota danfe.svg retorna 404)');
+
+const res405 = await worker.fetch(new Request('https://api.test/api/pdf/gerar.pdf', { method: 'DELETE' }));
+assert(res405.status === 405, 'DELETE retorna 405 (metodos fechados)');
+
+const resHealth = await worker.fetch(new Request('https://api.test/health'));
+assert(resHealth.status === 200, 'GET /health sem chave retorna 200');
+
+const resValidar = await worker.fetch(new Request('https://api.test/api/pdf/nfe/validar?chave=123'));
+const validarBody = await resValidar.json();
+assert(resValidar.status === 200 && validarBody.valida === false, 'Validacao rejeita chave curta sem inventar documento');
 
 console.log(`\n🎉 Todos os ${pass} testes do PDF Pro passaram com 100% de sucesso!`);
