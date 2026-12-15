@@ -1,90 +1,14 @@
-/**
- * worker.js — Cloudflare Worker Anycast para PDF, DANFE & Recibos Pro API
- *
- * @license MIT
- */
-
-import { PdfPro } from './pdf-pro.js';
-
-const SECURITY_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key',
-  'Access-Control-Max-Age': '86400',
-  'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'X-Ponte-Version': '3.0.0'
-};
-
-function jsonResponse(data, status = 200) {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' }
-  });
-}
-
-export default {
-  async fetch(request) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: SECURITY_HEADERS });
-    }
-
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/$/, '') || '/';
-
-    if (path === '/' || path === '/health' || path === '/status' || path === '/api/pdf/health') {
-      return jsonResponse({
-        ok: true,
-        service: 'PDF, DANFE & Recibos Pro API',
-        version: '1.0.0',
-        status: 'online',
-        rotas: [
-          'GET /api/pdf/danfe.svg?chave=...',
-          'GET /api/pdf/gerar.pdf?titulo=...',
-          'GET /api/pdf/nfe/validar?chave=...'
-        ]
-      });
-    }
-
-    if (path === '/api/pdf/nfe/validar' || path === '/api/nfe/validar') {
-      const chave = url.searchParams.get('chave') || '35261100000000000191550010000123451000123455';
-      return jsonResponse({ ok: true, ...PdfPro.validarChaveNfe(chave) });
-    }
-
-    if (path.endsWith('/danfe.svg') || path === '/api/pdf/danfe') {
-      const svg = PdfPro.renderDanfeSvg({
-        chaveAcesso: url.searchParams.get('chave') || '35261100000000000191550010000123451000123455',
-        emitente: url.searchParams.get('emitente') || 'OZPRO TECNOLOGIA E INFRAESTRUTURA S/A',
-        valorTotal: url.searchParams.get('valor') || 'R$ 1.480,00'
-      });
-      return new Response(svg, {
-        status: 200,
-        headers: { ...SECURITY_HEADERS, 'Content-Type': 'image/svg+xml; charset=utf-8' }
-      });
-    }
-
-    if (path.endsWith('.pdf') || path === '/api/pdf/gerar') {
-      const titulo = url.searchParams.get('titulo') || 'COMPROVANTE OFICIAL PONTE API';
-      const pdfBytes = PdfPro.gerarPdfBinario({
-        titulo,
-        linhas: [
-          'Documento autenticado na Borda Cloudflare Anycast',
-          'Chave NFe: 3526 1100 0000 0000 0191 5500 1000 0123 4510 0012 3455',
-          'Valor Total: R$ 1.480,00',
-          'Timestamp: ' + new Date().toISOString()
-        ]
-      });
-      return new Response(pdfBytes, {
-        status: 200,
-        headers: {
-          ...SECURITY_HEADERS,
-          'Content-Type': 'application/pdf',
-          'Content-Disposition': 'inline; filename="documento-ponte.pdf"'
-        }
-      });
-    }
-
-    return jsonResponse({ ok: false, error: 'NOT_FOUND' }, 404);
-  }
-};
+const H={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Content-Type','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+const buckets=new Map();
+function json(d,s=200,x={}){return new Response(JSON.stringify(d),{status:s,headers:{...H,'Content-Type':'application/json; charset=utf-8',...x}})}
+function limit(req){const ip=req.headers.get('cf-connecting-ip')||'anon';const now=Date.now();let b=buckets.get(ip);if(!b||now>b.r){b={c:0,r:now+60000};buckets.set(ip,b)}return ++b.c<=60}
+function esc(s){return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7e]/g,'').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)').slice(0,180)}
+function pdf(titulo,linhas){const txt=['BT /F1 16 Tf 50 800 Td ('+esc(titulo)+') Tj /F1 11 Tf',...linhas.slice(0,35).map(l=>'0 -22 Td ('+esc(l)+') Tj'),'ET'].join('\n');const objs=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',`<< /Length ${txt.length} >>\nstream\n${txt}\nendstream`];let out='%PDF-1.4\n',off=[];objs.forEach((o,i)=>{off[i]=out.length;out+=`${i+1} 0 obj\n${o}\nendobj\n`});const xref=out.length;out+=`xref\n0 ${objs.length+1}\n0000000000 65535 f \n`+off.map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${objs.length+1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;return new TextEncoder().encode(out)}
+function validarChave(c){c=String(c||'').replace(/\D/g,'');if(c.length!==44)return{valida:false,motivo:'chave deve ter 44 digitos'};let s=0,w=2;for(let i=42;i>=0;i--){s+=+c[i]*w;w=w===9?2:w+1}const dv=(s*10)%11%10;return{valida:dv===+c[43],chave:c,uf:c.slice(0,2),modelo:c.slice(20,22),numero:c.slice(25,34)}}
+export default{async fetch(req){if(req.method==='OPTIONS')return new Response(null,{status:204,headers:H});if(!['GET','POST'].includes(req.method))return json({ok:false,erro:'metodo_nao_permitido'},405);if(!limit(req))return json({ok:false,erro:'muitas_requisicoes'},429,{'Retry-After':'60'});
+const u=new URL(req.url),p=u.pathname.replace(/\/$/,'')||'/';let body={};if(req.method==='POST'){const t=await req.text();if(t.length>16384)return json({ok:false,erro:'corpo_grande'},413);try{body=t?JSON.parse(t):{}}catch{return json({ok:false,erro:'json_invalido'},400)}}
+const q={...Object.fromEntries(u.searchParams),...body};
+if(p==='/'||p==='/health')return json({ok:true,servico:'PDF Pro API',semChave:true,rotas:['GET /api/pdf/gerar.pdf?titulo=&linha=','POST /api/pdf/gerar','GET /api/pdf/nfe/validar?chave=']});
+if(p==='/api/pdf/nfe/validar')return json({ok:true,...validarChave(q.chave)});
+if(p==='/api/pdf/gerar'||p==='/api/pdf/gerar.pdf'){const titulo=String(q.titulo||'Documento OZPro').slice(0,120);let linhas=Array.isArray(q.linhas)?q.linhas.map(String):[q.linha||q.texto||'Documento gerado pelo OZPro'];return new Response(pdf(titulo,linhas),{headers:{...H,'Content-Type':'application/pdf','Content-Disposition':'inline; filename="documento-ozpro.pdf"','Cache-Control':'private, no-store'}})}
+return json({ok:false,erro:'rota_nao_encontrada'},404)}}
