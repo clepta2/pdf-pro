@@ -3,7 +3,7 @@
 [![Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-F38020.svg)](https://workers.cloudflare.com)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-API pública, sem chave e sem dependências, para gerar PDF em JavaScript no Cloudflare Worker (`worker.js`). Host conferido em 2026-12-15: `https://pdf-pro-api.ssharlatublin.workers.dev`.
+API pública, sem chave e sem dependências, para gerar PDF em JavaScript no Cloudflare Worker (`worker.js`). Versão 2.0.1, host conferido em 2026-12-16: `https://pdf-pro-api.ssharlatublin.workers.dev`.
 
 ## O que gera
 
@@ -27,7 +27,7 @@ Não há rota de DANFE e a API não inventa documento fiscal. A rota de NF-e ape
 | GET | `/api/pdf/modelos` | Descrição dos modelos e exemplo completo |
 | GET | `/api/pdf/gerar.pdf?titulo=&linha=&arquivo=` | PDF simples por query |
 | POST | `/api/pdf/gerar` | PDF simples ou estruturado por JSON |
-| GET/POST | `/api/pdf/nfe/validar?chave=` | Valida chave NF-e/NFC-e de 44 dígitos |
+| GET | `/api/pdf/nfe/validar?chave=` | Valida chave NF-e/NFC-e de 44 dígitos |
 
 ## Exemplo: orçamento com tabela, logo e foto
 
@@ -93,12 +93,13 @@ curl -X POST "https://pdf-pro-api.ssharlatublin.workers.dev/api/pdf/gerar" \
 ## Acesso, limites e segurança
 
 - Sem chave de API: nenhuma chave é exigida nem eleva o limite.
-- Antiabuso por IP: 60 pontos/minuto. Requisição comum custa 1 ponto; corpo grande custa 1 ponto a cada 256 KB.
-- Corpo POST até 2 MB. Até 8 imagens, cada uma até 768 KB e 1,5 MB no total.
+- Antiabuso por IP: 60 pontos/minuto, escopo aproximado por isolate. Requisição comum custa 1 ponto; corpo grande custa 1 ponto a cada 256 KiB, cobrado pelo tamanho declarado antes da leitura e conferido na leitura com teto. Respostas trazem `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` e `X-RateLimit-Scope`; excesso retorna `429` com `Retry-After` real.
+- Corpo POST até 2 MiB. Até 8 imagens, cada uma até 768 KiB e 1,5 MiB no total.
 - Imagem só entra embutida em base64/data URL. URL externa é recusada, então a API não busca endereço informado pelo chamador.
 - Até 60 páginas, 2.000 linhas de tabela/texto simples e 12 colunas por tabela.
-- Métodos diferentes de GET/POST/OPTIONS retornam `405`; entrada inválida retorna `400` com `campo`; corpo acima do limite retorna `413`.
-- PDF vai com `Cache-Control: private, no-store`. Nome em `arquivo` é sanitizado e sempre termina em `.pdf`.
+- POST só gera PDF. Rotas de leitura com POST e métodos diferentes de GET/POST/OPTIONS retornam `405` com `Allow`; entrada inválida retorna `400` com `campo`; corpo acima do limite retorna `413`.
+- `/health` tem cache público curto e `/api/pdf/modelos` cache público maior, ambos com `ETag`/`304`. Erros vão com `Cache-Control: no-store`.
+- PDF gerado vai com `Cache-Control: private, no-store`, porque pode conter dado do chamador. Nome em `arquivo` é sanitizado e sempre termina em `.pdf`.
 - Sem `titulo`/`arquivo`, os padrões são genéricos: `Documento` e `documento.pdf`.
 
 ## Testes

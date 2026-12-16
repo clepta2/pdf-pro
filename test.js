@@ -21,12 +21,19 @@ assert(val.chave.length === 44 && val.modeloFiscal === '55 (NF-e)', 'decodifica 
 
 const health = await worker.fetch(new Request('https://api.test/health'));
 const healthBody = await health.json();
-assert(health.status === 200 && healthBody.semChave === true && healthBody.versao === '2.0.0', 'health sem chave na versao 2');
+assert(health.status === 200 && healthBody.semChave === true && healthBody.sem_chave === true && healthBody.versao === '2.0.1', 'health sem chave na versao 2.0.1');
+assert(healthBody.fonte.tipo === 'regra' && healthBody.frescor.base_atualizada_em === null && healthBody.limite.requisicoesPorMinutoPorIp === 60, 'health declara fonte frescor e limite');
+assert(health.headers.get('Cache-Control').includes('public') && health.headers.get('ETag') && health.headers.get('X-RateLimit-Limit') === '60', 'health tem cache ETag e headers de cota');
+const health304 = await worker.fetch(new Request('https://api.test/health', { headers: { 'If-None-Match': health.headers.get('ETag') } }));
+assert(health304.status === 304, 'health revalida com ETag');
+const fakeKey = await worker.fetch(new Request('https://api.test/health', { headers: { 'cf-connecting-ip': '203.0.113.10', 'x-api-key': 'chave-falsa' } }));
+assert(fakeKey.headers.get('X-RateLimit-Limit') === '60' && fakeKey.headers.get('X-RateLimit-Remaining') === '59', 'chave falsa nao eleva limite');
 assert(healthBody.modelos.includes('orcamento') && healthBody.recursos.some(item => item.includes('tabelas')), 'health anuncia modelos e tabelas');
 
 const models = await worker.fetch(new Request('https://api.test/api/pdf/modelos'));
 const modelsBody = await models.json();
 assert(models.status === 200 && modelsBody.exemplo.tabela.colunas.length === 3, 'rota de modelos traz exemplo com tabela');
+assert(models.headers.get('Cache-Control').includes('s-maxage=3600') && models.headers.get('ETag'), 'modelos estaticos tem cache de borda e ETag');
 
 const legacy = await worker.fetch(new Request('https://api.test/api/pdf/gerar.pdf'));
 const legacyText = await legacy.text();
@@ -45,6 +52,14 @@ assert(danfe.status === 404, 'rota DANFE continua inexistente');
 for (const method of ['DELETE', 'PUT', 'PATCH']) {
   const response = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method }));
   assert(response.status === 405, method + ' retorna 405');
+}
+for (const readPath of ['/health', '/api/pdf/modelos', '/api/pdf/nfe/validar']) {
+  const response = await worker.fetch(new Request('https://api.test' + readPath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  }));
+  assert(response.status === 405, 'POST em rota de leitura ' + readPath + ' retorna 405');
 }
 const options = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method: 'OPTIONS' }));
 assert(options.status === 204, 'OPTIONS retorna 204');
@@ -137,6 +152,12 @@ const medium = await worker.fetch(new Request('https://api.test/api/pdf/gerar', 
 assert(mediumBody.length > 16384 && medium.status === 200, 'corpo acima do teto antigo continua aceito');
 
 const huge = await post({ titulo: 'Grande', linhas: ['a'.repeat(2100000)] });
-assert(huge.status === 413, 'corpo acima de 2 MB retorna 413');
+assert(huge.status === 413 && huge.headers.get('Cache-Control') === 'no-store', 'corpo acima de 2 MB retorna 413 sem cache');
+
+let limited;
+for (let i = 0; i < 61; i++) {
+  limited = await worker.fetch(new Request('https://api.test/health', { headers: { 'cf-connecting-ip': '203.0.113.20' } }));
+}
+assert(limited.status === 429 && Number(limited.headers.get('Retry-After')) >= 1 && limited.headers.get('X-RateLimit-Remaining') === '0', 'antiabuso retorna 429 com Retry-After real');
 
 console.log(`\nTodos os ${pass} testes do PDF Pro passaram.`);

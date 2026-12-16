@@ -1,8 +1,9 @@
-const VERSION = '2.0.0';
+const VERSION = '2.0.1';
 const H = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Expose-Headers': 'ETag, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Scope',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-PDF-Pro-Version': VERSION
@@ -10,6 +11,9 @@ const H = {
 const MAX_BODY = 2097152;
 const MAX_IMAGE = 786432;
 const MAX_IMAGES_TOTAL = 1572864;
+const RATE_LIMIT = 60;
+const RATE_WINDOW_MS = 60000;
+const MAX_BUCKETS = 10000;
 const buckets = new Map();
 
 class InputError extends Error {
@@ -19,10 +23,26 @@ class InputError extends Error {
   }
 }
 
-function json(data, status = 200, extra = {}) {
+function rateHeaders(rate) {
+  if (!rate) return {};
+  return {
+    'X-RateLimit-Limit': String(RATE_LIMIT),
+    'X-RateLimit-Remaining': String(rate.remaining),
+    'X-RateLimit-Reset': String(Math.ceil(rate.reset / 1000)),
+    'X-RateLimit-Scope': 'isolate'
+  };
+}
+
+function json(data, status = 200, extra = {}, rate = null) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...H, 'Content-Type': 'application/json; charset=utf-8', ...extra }
+    headers: {
+      ...H,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': status >= 400 ? 'no-store' : 'private, no-store',
+      ...rateHeaders(rate),
+      ...extra
+    }
   });
 }
 
@@ -30,12 +50,49 @@ function limit(req, cost = 1) {
   const ip = req.headers.get('cf-connecting-ip') || 'anon';
   const now = Date.now();
   let bucket = buckets.get(ip);
-  if (!bucket || now > bucket.reset) {
-    bucket = { count: 0, reset: now + 60000 };
+  if (!bucket || now >= bucket.reset) {
+    bucket = { count: 0, reset: now + RATE_WINDOW_MS };
+    buckets.delete(ip);
     buckets.set(ip, bucket);
   }
-  bucket.count += cost;
-  return bucket.count <= 60;
+  bucket.count += Math.max(1, cost);
+  if (buckets.size > MAX_BUCKETS) {
+    for (const [key, value] of buckets) {
+      if (now >= value.reset) buckets.delete(key);
+      if (buckets.size <= MAX_BUCKETS) break;
+    }
+    while (buckets.size > MAX_BUCKETS) buckets.delete(buckets.keys().next().value);
+  }
+  return {
+    allowed: bucket.count <= RATE_LIMIT,
+    remaining: Math.max(0, RATE_LIMIT - bucket.count),
+    reset: bucket.reset,
+    retryAfter: Math.max(1, Math.ceil((bucket.reset - now) / 1000))
+  };
+}
+
+async function readBodyCapped(req) {
+  if (!req.body) return { raw: '', bytes: 0, tooLarge: false };
+  const reader = req.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_BODY) {
+      try { await reader.cancel(); } catch {}
+      return { raw: '', bytes, tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { raw: new TextDecoder().decode(merged), bytes, tooLarge: false };
 }
 
 // WinAnsi: preserva acentos latinos como escape octal no stream.
@@ -987,49 +1044,99 @@ function validateKey(value) {
 
 export default {
   async fetch(req) {
-    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: H });
-    if (!['GET', 'POST'].includes(req.method)) return json({ ok: false, erro: 'metodo_nao_permitido' }, 405);
-
     const url = new URL(req.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
+    const declaredBytes = Number(req.headers.get('content-length') || 0);
+    const initialCost = req.method === 'POST'
+      ? Math.max(1, Math.ceil((Number.isFinite(declaredBytes) ? declaredBytes : 0) / 262144))
+      : 1;
+    let rate = limit(req, initialCost);
+    if (!rate.allowed) {
+      return json({ ok: false, erro: 'muitas_requisicoes' }, 429, { 'Retry-After': String(rate.retryAfter) }, rate);
+    }
+    if (req.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: { ...H, 'Cache-Control': 'no-store', ...rateHeaders(rate) } });
+    }
+    if (!['GET', 'POST'].includes(req.method)) {
+      return json({ ok: false, erro: 'metodo_nao_permitido' }, 405, { Allow: 'GET, POST, OPTIONS' }, rate);
+    }
+
+    // Rotas de leitura nao aceitam escrita: POST so gera PDF.
+    if (req.method !== 'GET' && ['/', '/health', '/api/pdf/modelos', '/api/pdf/nfe/validar'].includes(path)) {
+      return json({ ok: false, erro: 'metodo_nao_permitido' }, 405, { Allow: 'GET, OPTIONS' }, rate);
+    }
     let body = {};
-    let bodyBytes = 0;
     if (req.method === 'POST') {
-      const raw = await req.text();
-      bodyBytes = new TextEncoder().encode(raw).length;
-      if (bodyBytes > MAX_BODY) return json({ ok: false, erro: 'corpo_grande', limiteBytes: MAX_BODY }, 413);
+      if (declaredBytes > MAX_BODY) {
+        return json({ ok: false, erro: 'corpo_grande', limiteBytes: MAX_BODY }, 413, {}, rate);
+      }
+      const read = await readBodyCapped(req);
+      if (read.tooLarge) {
+        return json({ ok: false, erro: 'corpo_grande', limiteBytes: MAX_BODY }, 413, {}, rate);
+      }
+      const actualCost = Math.max(1, Math.ceil(read.bytes / 262144));
+      if (actualCost > initialCost) {
+        rate = limit(req, actualCost - initialCost);
+        if (!rate.allowed) {
+          return json({ ok: false, erro: 'muitas_requisicoes' }, 429, { 'Retry-After': String(rate.retryAfter) }, rate);
+        }
+      }
       try {
-        body = raw ? JSON.parse(raw) : {};
+        body = read.raw ? JSON.parse(read.raw) : {};
       } catch {
-        return json({ ok: false, erro: 'json_invalido' }, 400);
+        return json({ ok: false, erro: 'json_invalido' }, 400, {}, rate);
       }
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return json({ ok: false, erro: 'json_deve_ser_objeto' }, 400);
+        return json({ ok: false, erro: 'json_deve_ser_objeto' }, 400, {}, rate);
       }
     }
-    const cost = Math.max(1, Math.ceil(bodyBytes / 262144));
-    if (!limit(req, cost)) return json({ ok: false, erro: 'muitas_requisicoes' }, 429, { 'Retry-After': '60' });
     const query = { ...Object.fromEntries(url.searchParams), ...body };
 
     try {
       if (path === '/' || path === '/health') {
+        const etag = `"pdf-pro-health-${VERSION}"`;
+        const cacheHeaders = {
+          'Cache-Control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=30',
+          ETag: etag
+        };
+        if (req.headers.get('if-none-match') === etag) {
+          return new Response(null, { status: 304, headers: { ...H, ...cacheHeaders, ...rateHeaders(rate) } });
+        }
         return json({
           ok: true,
           servico: 'PDF Pro API',
           versao: VERSION,
           semChave: true,
+          sem_chave: true,
+          fonte: { nome: 'geracao local no Worker, sem fonte externa', tipo: 'regra' },
+          frescor: { base_atualizada_em: null, motivo_se_null: 'sem base externa; modelos versionados com a API' },
+          limite: {
+            requisicoesPorMinutoPorIp: RATE_LIMIT,
+            escopo: 'isolate (aproximado, nao global)',
+            custo: '1 ponto por requisicao; POST soma 1 ponto a cada 256 KiB de corpo',
+            respostaExcedida: '429 com Retry-After'
+          },
           modelos: Object.keys(MODELS),
           recursos: ['tabelas', 'imagens PNG/JPEG', 'cabecalho', 'rodape', 'numeracao de paginas', 'A4/A5/Carta', 'retrato/paisagem'],
           limites: { corpoBytes: MAX_BODY, imagens: 8, imagemBytes: MAX_IMAGE, paginas: 60 },
           rotas: [
+            'GET /health',
             'GET /api/pdf/modelos',
             'GET /api/pdf/gerar.pdf?titulo=&linha=',
             'POST /api/pdf/gerar',
             'GET /api/pdf/nfe/validar?chave='
           ]
-        });
+        }, 200, cacheHeaders, rate);
       }
       if (path === '/api/pdf/modelos') {
+        const etag = `"pdf-pro-modelos-${VERSION}"`;
+        const cacheHeaders = {
+          'Cache-Control': 'public, max-age=300, s-maxage=3600, stale-while-revalidate=300',
+          ETag: etag
+        };
+        if (req.headers.get('if-none-match') === etag) {
+          return new Response(null, { status: 304, headers: { ...H, ...cacheHeaders, ...rateHeaders(rate) } });
+        }
         return json({
           ok: true,
           versao: VERSION,
@@ -1051,9 +1158,9 @@ export default {
             },
             imagens: [{ dados: 'data:image/jpeg;base64,...', legenda: 'Foto do aparelho' }]
           }
-        });
+        }, 200, cacheHeaders, rate);
       }
-      if (path === '/api/pdf/nfe/validar') return json({ ok: true, ...validateKey(query.chave) });
+      if (path === '/api/pdf/nfe/validar') return json({ ok: true, ...validateKey(query.chave) }, 200, {}, rate);
       if (path === '/api/pdf/gerar' || path === '/api/pdf/gerar.pdf') {
         const title = text(query.titulo ?? query.title ?? 'Documento', 200) || 'Documento';
         const filename = String(query.arquivo || 'documento.pdf')
@@ -1074,16 +1181,17 @@ export default {
             ...H,
             'Content-Type': 'application/pdf',
             'Content-Disposition': `inline; filename="${filename}.pdf"`,
-            'Cache-Control': 'private, no-store'
+            'Cache-Control': 'private, no-store',
+            ...rateHeaders(rate)
           }
         });
       }
-      return json({ ok: false, erro: 'rota_nao_encontrada' }, 404);
+      return json({ ok: false, erro: 'rota_nao_encontrada' }, 404, {}, rate);
     } catch (error) {
       if (error instanceof InputError) {
-        return json({ ok: false, erro: 'entrada_invalida', mensagem: error.message, campo: error.field || null }, 400);
+        return json({ ok: false, erro: 'entrada_invalida', mensagem: error.message, campo: error.field || null }, 400, {}, rate);
       }
-      return json({ ok: false, erro: 'erro_interno' }, 500);
+      return json({ ok: false, erro: 'erro_interno' }, 500, {}, rate);
     }
   }
 };
