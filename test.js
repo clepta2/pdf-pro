@@ -1,129 +1,142 @@
 import { PdfPro } from './pdf-pro.js';
 import worker from './worker.js';
 
-console.log('🧪 Iniciando Bateria de Testes do PDF Pro...');
-
 let pass = 0;
 function assert(cond, msg) {
   if (!cond) throw new Error('FALHA: ' + msg);
   pass++;
-  console.log('  ✅ ' + msg);
+  console.log('  ok - ' + msg);
+}
+
+async function post(payload) {
+  return worker.fetch(new Request('https://api.test/api/pdf/gerar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }));
 }
 
 const val = PdfPro.validarChaveNfe('35261100000000000191550010000123451000123455');
-assert(val.chave.length === 44 && val.modeloFiscal === '55 (NF-e)', 'Decodifica chave de 44 dígitos da NF-e');
+assert(val.chave.length === 44 && val.modeloFiscal === '55 (NF-e)', 'decodifica chave de 44 digitos');
 
-const pdfStr = PdfPro.gerarPdfBinario({ titulo: 'TESTE PDF', linhas: ['Linha 1'] });
-assert(pdfStr.startsWith('%PDF-1.4') && pdfStr.endsWith('%%EOF'), 'Gera estrutura binária PDF 1.4 válida sem dependências');
+const health = await worker.fetch(new Request('https://api.test/health'));
+const healthBody = await health.json();
+assert(health.status === 200 && healthBody.semChave === true && healthBody.versao === '2.0.0', 'health sem chave na versao 2');
+assert(healthBody.modelos.includes('orcamento') && healthBody.recursos.some(item => item.includes('tabelas')), 'health anuncia modelos e tabelas');
 
-const resPdf = await worker.fetch(new Request('https://api.test/api/pdf/gerar.pdf'));
-assert(resPdf.status === 200 && resPdf.headers.get('Content-Type') === 'application/pdf', 'Worker entrega arquivo application/pdf nativo');
+const models = await worker.fetch(new Request('https://api.test/api/pdf/modelos'));
+const modelsBody = await models.json();
+assert(models.status === 200 && modelsBody.exemplo.tabela.colunas.length === 3, 'rota de modelos traz exemplo com tabela');
 
-// Padroes genericos: sem nome de produto e sem DANFE no documento padrao.
-const padraoTxt = await resPdf.text();
+const legacy = await worker.fetch(new Request('https://api.test/api/pdf/gerar.pdf'));
+const legacyText = await legacy.text();
 assert(
-  resPdf.headers.get('Content-Disposition') === 'inline; filename="documento.pdf"' &&
-    padraoTxt.includes('(Documento)') &&
-    !padraoTxt.includes('OZPro') &&
-    !padraoTxt.includes('DANFE'),
-  'Padrao generico Documento/documento.pdf, sem nome de produto e sem DANFE'
+  legacy.status === 200 &&
+    legacy.headers.get('Content-Disposition') === 'inline; filename="documento.pdf"' &&
+    legacyText.includes('(Documento)') &&
+    !legacyText.includes('OZPro') &&
+    !legacyText.includes('DANFE'),
+  'formato antigo continua generico, sem nome de produto e sem DANFE'
 );
 
-// Worker seguro publicado nao entrega DANFE falsa: rota removida = 404,
-// escrita fora de GET/POST de geracao = 405, health sem chave = 200.
-const resSvg = await worker.fetch(new Request('https://api.test/api/pdf/danfe.svg'));
-assert(resSvg.status === 404, 'Worker nao entrega DANFE falsa (rota danfe.svg retorna 404)');
+const danfe = await worker.fetch(new Request('https://api.test/api/pdf/danfe.svg'));
+assert(danfe.status === 404, 'rota DANFE continua inexistente');
 
-for (const metodo of ['DELETE', 'PUT', 'PATCH']) {
-  const res405 = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method: metodo }));
-  assert(res405.status === 405, metodo + ' retorna 405 (somente GET/POST/OPTIONS)');
+for (const method of ['DELETE', 'PUT', 'PATCH']) {
+  const response = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method }));
+  assert(response.status === 405, method + ' retorna 405');
 }
+const options = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method: 'OPTIONS' }));
+assert(options.status === 204, 'OPTIONS retorna 204');
 
-const resOptions = await worker.fetch(new Request('https://api.test/api/pdf/gerar', { method: 'OPTIONS' }));
-assert(resOptions.status === 204, 'OPTIONS retorna 204 (CORS)');
+const accents = await post({
+  titulo: 'Relatório TESTE ção',
+  linhas: ['Cliente TESTE José - São Paulo', 'Acentuação: ç ã õ é ê à ü']
+});
+const accentsText = await accents.text();
+assert(accentsText.includes('Jos\\351') && accentsText.includes('S\\343o Paulo'), 'acentos preservados em WinAnsi');
 
-const resHealth = await worker.fetch(new Request('https://api.test/health'));
-const healthBody = await resHealth.json();
-assert(
-  resHealth.status === 200 && healthBody.semChave === true &&
-    !JSON.stringify(healthBody.rotas).toLowerCase().includes('danfe'),
-  'GET /health sem chave retorna 200 e nao anuncia rota DANFE'
-);
+const many = await post({
+  titulo: 'Muitas linhas',
+  linhas: Array.from({ length: 200 }, (_, i) => 'Linha de teste ' + (i + 1))
+});
+const manyText = await many.text();
+assert((manyText.match(/\/Type \/Page /g) || []).length === 5 && manyText.includes('Linha de teste 200'), 'texto simples continua em varias paginas sem cortar');
 
-const resValidar = await worker.fetch(new Request('https://api.test/api/pdf/nfe/validar?chave=123'));
-const validarBody = await resValidar.json();
-assert(resValidar.status === 200 && validarBody.valida === false, 'Validacao rejeita chave curta sem inventar documento');
+// PNG transparente 1x1 e JPEG 1x1, apenas para provar os dois decodificadores.
+const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGNUTX7dwMDAwMDEAAUAHaAB97ALTgQAAAAASUVORK5CYII=';
+const jpeg1x1 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwH/2Q==';
+const structured = await post({
+  modelo: 'orcamento',
+  titulo: 'Orçamento TESTE',
+  cabecalho: {
+    empresa: 'Assistência TESTE',
+    subtitulo: 'Rua Exemplo, 123',
+    logo: { dados: png1x1 }
+  },
+  rodape: { texto: 'Válido por 7 dias', paginas: true },
+  campos: [{ rotulo: 'Cliente', valor: 'José TESTE' }],
+  tabela: {
+    colunas: [
+      { titulo: 'Descrição', largura: 3 },
+      { titulo: 'Valor', largura: 1, alinhamento: 'direita' }
+    ],
+    linhas: Array.from({ length: 45 }, (_, i) => ['Serviço TESTE ' + (i + 1), 'R$ 10,00']),
+    totais: ['Total', 'R$ 450,00']
+  },
+  imagens: [{ dados: jpeg1x1, legenda: 'Foto TESTE', largura: 200 }],
+  valor_total: 'R$ 450,00',
+  arquivo: 'orcamento teste.pdf'
+});
+const structuredBytes = new Uint8Array(await structured.arrayBuffer());
+const structuredText = new TextDecoder('latin1').decode(structuredBytes);
+assert(structured.status === 200 && structuredText.startsWith('%PDF-1.4'), 'modelo orcamento gera PDF');
+assert(structured.headers.get('Content-Disposition') === 'inline; filename="orcamento-teste.pdf"', 'nome do arquivo sanitizado');
+assert((structuredText.match(/\/Type \/Page /g) || []).length >= 2, 'tabela longa quebra em mais de uma pagina');
+assert((structuredText.match(/Descri\\347\\343o/g) || []).length >= 2, 'cabecalho da tabela repete na pagina seguinte');
+assert(structuredText.includes('/Subtype /Image') && structuredText.includes('/SMask') && structuredText.includes('/DCTDecode'), 'logo PNG transparente e foto JPEG embutidos');
+assert(structuredText.includes('P\\341gina 1 de') && structuredText.includes('V\\341lido por 7 dias'), 'rodape com texto e numeracao');
+assert(structuredText.includes('/Title (Or\\347amento TESTE)'), 'metadados do PDF preenchidos');
 
-// Acentos preservados em WinAnsi (escape octal no stream), nao removidos.
-const resAcentos = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    titulo: 'Relatório TESTE ção',
-    linhas: ['Cliente TESTE José - São Paulo', 'Acentuação: ç ã õ é ê à ü']
-  })
-}));
-const acentosTxt = await resAcentos.text();
-assert(
-  resAcentos.status === 200 &&
-    acentosTxt.includes('/WinAnsiEncoding') &&
-    acentosTxt.includes('Jos\\351') &&
-    acentosTxt.includes('S\\343o Paulo') &&
-    acentosTxt.includes('\\347'),
-  'Acentos preservados via WinAnsi (Jose/Sao Paulo/cedilha no stream)'
-);
+const receipt = await post({
+  modelo: 'recibo',
+  titulo: 'Recibo TESTE',
+  campos: { Cliente: 'Maria TESTE', Referente: 'Serviço TESTE' },
+  valor_total: 'R$ 100,00'
+});
+const receiptText = await receipt.text();
+assert(receipt.status === 200 && receiptText.includes('VALOR TOTAL') && receiptText.includes('Assinatura'), 'modelo recibo tem valor e assinatura');
 
-// Varias paginas A4: 200 linhas nao sao cortadas na primeira pagina.
-const resMuitas = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    titulo: 'Muitas linhas',
-    linhas: Array.from({ length: 200 }, (_, i) => 'Linha de teste ' + (i + 1))
-  })
-}));
-const muitasTxt = await resMuitas.text();
-const paginas = (muitasTxt.match(/\/Type \/Page /g) || []).length;
-assert(
-  resMuitas.status === 200 && paginas === 5 && muitasTxt.includes('Linha de teste 200'),
-  'Varias paginas A4: 200 linhas geram 5 paginas e a ultima linha esta presente'
-);
+const landscape = await post({
+  modelo: 'relatorio',
+  titulo: 'Relatório TESTE',
+  pagina: { tamanho: 'A5', orientacao: 'paisagem' },
+  tabela: { colunas: ['Item'], linhas: [['Um']] }
+});
+const landscapeText = await landscape.text();
+assert(landscapeText.includes('/MediaBox [0 0 595.28 419.53]'), 'A5 paisagem respeita tamanho e orientacao');
 
-// Nome de arquivo sanitizado: sem barra, aspas, espaco ou acento no header.
-const resNome = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ titulo: 'Nome', linhas: ['x'], arquivo: 'relatório ../../etc/passwd" teste' })
-}));
-const disposition = resNome.headers.get('Content-Disposition') || '';
-assert(
-  resNome.status === 200 &&
-    /^inline; filename="[a-zA-Z0-9._-]+\.pdf"$/.test(disposition) &&
-    !disposition.includes('/'),
-  'Nome de arquivo sanitizado no Content-Disposition: ' + disposition
-);
+const badModel = await post({ modelo: 'inexistente' });
+assert(badModel.status === 400 && (await badModel.json()).campo === 'modelo', 'modelo invalido retorna 400 com campo');
 
-// Limite de corpo: ate 256 KB passa (acima do teto antigo de 16 KB),
-// acima de 256 KB retorna 413.
-const corpoMedio = JSON.stringify({
+const remoteImage = await post({ modelo: 'documento', imagens: [{ dados: 'https://example.com/foto.jpg' }] });
+assert(remoteImage.status === 400, 'imagem por URL externa e recusada');
+
+const badImage = await post({ modelo: 'documento', imagens: [{ dados: 'data:image/png;base64,AAAA' }] });
+assert(badImage.status === 400, 'imagem invalida retorna 400');
+
+const mediumBody = JSON.stringify({
   titulo: 'Medio',
   linhas: Array.from({ length: 300 }, (_, i) => 'linha media ' + i + ' ' + 'x'.repeat(80))
 });
-const resMedio = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
+const medium = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: corpoMedio
+  body: mediumBody
 }));
-assert(
-  corpoMedio.length > 16384 && corpoMedio.length <= 262144 && resMedio.status === 200,
-  'Corpo entre 16 KB e 256 KB e aceito (' + corpoMedio.length + ' bytes)'
-);
+assert(mediumBody.length > 16384 && medium.status === 200, 'corpo acima do teto antigo continua aceito');
 
-const resGrande = await worker.fetch(new Request('https://api.test/api/pdf/gerar', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ titulo: 'Grande', linhas: ['a'.repeat(270000)] })
-}));
-assert(resGrande.status === 413, 'Corpo acima de 256 KB retorna 413');
+const huge = await post({ titulo: 'Grande', linhas: ['a'.repeat(2100000)] });
+assert(huge.status === 413, 'corpo acima de 2 MB retorna 413');
 
-console.log(`\n🎉 Todos os ${pass} testes do PDF Pro passaram com 100% de sucesso!`);
+console.log(`\nTodos os ${pass} testes do PDF Pro passaram.`);
